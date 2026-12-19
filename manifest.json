@@ -51,9 +51,9 @@
         },
         {
           "path": "aurelion/studio-project.json",
-          "size": 2633216,
-          "sha256": "DEDFC444CDE53BD2889330F19A863DCE85C49AA868C97511F9FA188134F4BDDA",
-          "url": "dedfc444_studio-project.json"
+          "size": 2639142,
+          "sha256": "ED06BD49C60B9B7665F87597547D93763F0646F52E3E81D0D366DEE274BF3F8F",
+          "url": "ed06bd49_studio-project.json"
         },
         {
           "path": "aurelion/update-server.ps1",
