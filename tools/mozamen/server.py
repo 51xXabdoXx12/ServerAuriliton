@@ -15,11 +15,21 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# كل الملفات المحمّلة (النموذج والكاش) تبقى داخل مجلد البرنامج وليس في C:
+# يجب أن يكون هذا قبل استيراد faster_whisper / huggingface_hub
+os.environ.setdefault("HF_HOME", os.path.join(HERE, "models", "hf_cache"))
+
 from align import correct_and_align, group_cues, split_text_lines, to_srt, tokens_to_lines
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("MOZAMEN_PORT", "8765"))
-MODEL_NAME = os.environ.get("WHISPER_MODEL", "large-v3")
+# إذا وُجد مجلد النموذج المحلي داخل البرنامج نستخدمه مباشرة، وإلا ينزّل large-v3 تلقائياً
+LOCAL_MODEL_DIR = os.path.join(HERE, "models", "faster-whisper-large-v3")
+MODEL_NAME = os.environ.get(
+    "WHISPER_MODEL",
+    LOCAL_MODEL_DIR if os.path.isdir(LOCAL_MODEL_DIR) else "large-v3",
+)
 DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
 
 _model = None
