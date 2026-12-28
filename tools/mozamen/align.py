@@ -1,11 +1,17 @@
-"""منطق المزامنة: يربط نص المستخدم (المصحّح) بتوقيتات الكلمات القادمة من Whisper.
+"""منطق المزامنة والتصحيح: يربط النص بتوقيتات الكلمات القادمة من Whisper، ويصحح الأخطاء حسب الصوت.
 
-- align_words: يطابق كلمات النص مع كلمات التعرف ويعطي لكل كلمة من النص وقت بداية ونهاية.
+- correct_and_align: يقارن النص بما سمعه التعرف التلقائي، ويعطي كل كلمة وقتها ونسخة مصححة.
 - group_cues: يقسم الكلمات إلى مقاطع (كل سطر مقطع، أو عدد ثابت من الكلمات).
 - to_srt: يحول المقاطع إلى صيغة SRT.
+
+قواعد التصحيح:
+- كلمة في النص تختلف عن الصوت (استبدال): تُستبدل بما سمعه التعرف.
+- كلمة سمعها التعرف وغير موجودة في النص (نقص): تُضاف.
+- كلمة في النص لا يقابلها أي شيء في الصوت (زيادة): تبقى كما هي وتُعلَّم كمشكوك فيها.
 """
 import difflib
 import re
+from dataclasses import dataclass
 
 _DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]")
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
@@ -31,60 +37,120 @@ def split_text_lines(text: str):
     return lines
 
 
-def align_words(user_words, asr_words):
-    """user_words: قائمة نصوص. asr_words: قائمة (word, start, end).
-    يرجع قائمة (start, end) بطول user_words."""
-    n = len(user_words)
-    if n == 0:
-        return []
+@dataclass
+class Token:
+    word: str
+    line: int
+    start: float = None
+    end: float = None
+    original: str = ""      # الكلمة الأصلية من النص (فارغة إذا أُضيفت)
+    changed: bool = False   # هل تم تصحيحها أو إضافتها
+
+
+def correct_and_align(lines, asr_words):
+    """lines: أسطر النص (قوائم كلمات). asr_words: قائمة (word, start, end) من التعرف.
+    يرجع (tokens, corrections): tokens كلمات مصححة مع أوقاتها، corrections قائمة التعديلات."""
+    user_flat = [(w, li) for li, line in enumerate(lines) for w in line]
+    if not user_flat:
+        return [], []
     if not asr_words:
-        return [(0.0, 0.0)] * n
+        return ([Token(w, li, None, None, w, False) for w, li in user_flat],
+                [])
 
-    u_norm = [normalize_word(w) for w in user_words]
+    u_norm = [normalize_word(w) for w, _ in user_flat]
     a_norm = [normalize_word(w[0]) for w in asr_words]
-    times = [None] * n
-
     matcher = difflib.SequenceMatcher(a=u_norm, b=a_norm, autojunk=False)
+
+    tokens, corrections = [], []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             for k in range(i2 - i1):
+                w, li = user_flat[i1 + k]
                 _, s, e = asr_words[j1 + k]
-                times[i1 + k] = (s, e)
-        elif tag == "replace" and j2 > j1:
-            # توزيع كلمات النص المستبدلة خطياً على مدى كلمات التعرف المقابلة
-            span_start = asr_words[j1][1]
-            span_end = asr_words[j2 - 1][2]
-            count = i2 - i1
-            step = (span_end - span_start) / count
-            for k in range(count):
-                times[i1 + k] = (span_start + k * step, span_start + (k + 1) * step)
-        # tag == "insert" / "delete": تُملأ لاحقاً بالاستيفاء
+                tokens.append(Token(w, li, s, e, w, False))
 
-    # استيفاء الكلمات غير المعروفة بين أقرب كلمتين معروفتين
-    known = [i for i in range(n) if times[i] is not None]
+        elif tag == "replace":
+            # الصوت هو المرجع: نستبدل الكلمات المختلفة بما سمعه التعرف
+            paired = min(i2 - i1, j2 - j1)
+            for k in range(j2 - j1):
+                asr_w, s, e = asr_words[j1 + k]
+                if k < paired:
+                    orig, li = user_flat[i1 + k]
+                else:
+                    orig, li = "", user_flat[min(i1 + k, i2 - 1)][1]
+                tokens.append(Token(asr_w, li, s, e, orig, True))
+            # كلمات النص الزائدة بدون مقابل صوتي: تبقى كما هي وتُعلَّم
+            for i in range(i1 + paired, i2):
+                w, li = user_flat[i]
+                tokens.append(Token(w, li, None, None, w, True))
+            corrections.append({
+                "from": " ".join(w for w, _ in user_flat[i1:i2]),
+                "to": " ".join(asr_words[j][0] for j in range(j1, j2)),
+            })
+
+        elif tag == "insert":
+            # كلمات سمعها التعرف ولم تكن في النص
+            line = user_flat[i1 - 1][1] if i1 > 0 else user_flat[0][1]
+            for j in range(j1, j2):
+                asr_w, s, e = asr_words[j]
+                tokens.append(Token(asr_w, line, s, e, "", True))
+            corrections.append({"from": "", "to": " ".join(asr_words[j][0] for j in range(j1, j2))})
+
+        elif tag == "delete":
+            # كلمات في النص لا يقابلها صوت: نبقيها بدون توقيت ونعلّمها
+            for i in range(i1, i2):
+                w, li = user_flat[i]
+                tokens.append(Token(w, li, None, None, w, True))
+            corrections.append({"from": " ".join(w for w, _ in user_flat[i1:i2]), "to": "",
+                                "note": "لا يقابلها صوت، تم الإبقاء عليها"})
+
+    _fill_missing_times(tokens, asr_words)
+    return tokens, corrections
+
+
+def _fill_missing_times(tokens, asr_words):
+    known = [i for i, t in enumerate(tokens) if t.start is not None]
     if not known:
-        total = asr_words[-1][2]
-        step = total / n
-        return [(k * step, (k + 1) * step) for k in range(n)]
+        total = asr_words[-1][2] if asr_words else 0.0
+        step = total / max(len(tokens), 1)
+        for k, t in enumerate(tokens):
+            t.start, t.end = k * step, (k + 1) * step
+        return
 
     first, last = known[0], known[-1]
     for i in range(0, first):
-        times[i] = (times[first][0], times[first][0])
-    for i in range(last + 1, n):
-        times[i] = (times[last][1], times[last][1])
+        tokens[i].start = tokens[i].end = tokens[first].start
+    for i in range(last + 1, len(tokens)):
+        tokens[i].start = tokens[i].end = tokens[last].end
     for a, b in zip(known, known[1:]):
         gap = b - a
         if gap <= 1:
             continue
-        s0, e0 = times[a][1], times[b][0]
+        s0, e0 = tokens[a].end, tokens[b].start
         for k in range(1, gap):
             t = s0 + (e0 - s0) * k / gap
-            times[a + k] = (t, t)
-    return times
+            tokens[a + k].start = tokens[a + k].end = t
+
+
+def tokens_to_lines(tokens):
+    """يحول Token إلى (lines, word_times) مرتبة حسب أسطر النص الأصلية."""
+    if not tokens:
+        return [], []
+    max_line = max(t.line for t in tokens)
+    lines = [[] for _ in range(max_line + 1)]
+    times = [[] for _ in range(max_line + 1)]
+    for t in tokens:
+        lines[t.line].append(t.word)
+        times[t.line].append((t.start, t.end))
+    keep = [i for i in range(len(lines)) if lines[i]]
+    lines = [lines[i] for i in keep]
+    times = [times[i] for i in keep]
+    flat_times = [tm for line in times for tm in line]
+    return lines, flat_times
 
 
 def group_cues(lines, word_times, mode="line", max_words=6):
-    """lines: قائمة أسطر (كل سطر قائمة كلمات). word_times: نتيجة align_words.
+    """lines: قائمة أسطر (كل سطر قائمة كلمات). word_times: أوقات الكلمات بالترتيب.
     mode='line': كل سطر مقطع مستقل. mode='words': كل max_words كلمة مقطع."""
     cues = []
     idx = 0

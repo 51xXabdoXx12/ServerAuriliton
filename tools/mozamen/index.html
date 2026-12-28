@@ -102,7 +102,19 @@
   </div>
 
   <section class="card" id="resultCard" style="margin-top:20px; display:none">
-    <h2>المقاطع الناتجة</h2>
+    <h2>النص المصحح</h2>
+    <textarea id="corrected" style="min-height:160px"></textarea>
+    <div class="toolbar">
+      <button id="downloadTxt">تحميل النص المصحح TXT</button>
+    </div>
+    <h2 style="margin-top:20px">التعديلات التي أجراها التصحيح</h2>
+    <div class="hint" id="correctionsSummary"></div>
+    <table>
+      <thead><tr><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead>
+      <tbody id="corrections"></tbody>
+    </table>
+
+    <h2 style="margin-top:20px">المقاطع الناتجة</h2>
     <div class="hint">اضغط ▶ لتشغيل المقطع من الصوت. عدّل النص أو التوقيت مباشرة (الصيغة: 00:00:01,500).</div>
     <table>
       <thead><tr><th>#</th><th>البداية</th><th>النهاية</th><th>النص</th><th></th></tr></thead>
@@ -163,6 +175,8 @@ $("run").addEventListener("click", async () => {
     if (!res.ok) throw new Error(data.error || "حدث خطأ");
     cues = data.cues;
     renderRows();
+    $("corrected").value = data.corrected_text;
+    renderCorrections(data.corrections || []);
     $("resultCard").style.display = "block";
   } catch (err) {
     $("error").textContent = err.message;
@@ -222,6 +236,30 @@ $("download").addEventListener("click", () => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = "mozamen.srt";
+  a.click();
+});
+
+// ---------- التصحيح ----------
+function renderCorrections(list) {
+  const tbody = $("corrections");
+  tbody.innerHTML = "";
+  $("correctionsSummary").textContent = list.length
+    ? `تم إجراء ${list.length} تعديل. راجع القائمة قبل الاعتماد على النص.`
+    : "لم يجد التصحيح أي اختلاف بين النص والصوت.";
+  list.forEach((c) => {
+    const tr = document.createElement("tr");
+    const note = c.note || (c.from && c.to ? "استبدال حسب الصوت" : c.to ? "إضافة من الصوت" : "");
+    tr.innerHTML = `<td>${(c.from || "—").replace(/</g, "&lt;")}</td>
+                    <td>${(c.to || "—").replace(/</g, "&lt;")}</td>
+                    <td>${note}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+$("downloadTxt").addEventListener("click", () => {
+  const blob = new Blob([$("corrected").value], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "corrected.txt";
   a.click();
 });
 </script>
