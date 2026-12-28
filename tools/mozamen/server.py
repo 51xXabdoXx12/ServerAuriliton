@@ -15,7 +15,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from align import align_words, group_cues, split_text_lines, to_srt
+from align import correct_and_align, group_cues, split_text_lines, to_srt, tokens_to_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("MOZAMEN_PORT", "8765"))
@@ -74,10 +74,16 @@ def run_alignment(payload):
     finally:
         os.unlink(path)
 
-    flat = [w for line in lines for w in line]
-    word_times = align_words(flat, asr_words)
-    cues = group_cues(lines, word_times, mode, max_words)
-    return {"cues": cues, "srt": to_srt(cues), "asr_word_count": len(asr_words)}
+    tokens, corrections = correct_and_align(lines, asr_words)
+    out_lines, word_times = tokens_to_lines(tokens)
+    cues = group_cues(out_lines, word_times, mode, max_words)
+    return {
+        "cues": cues,
+        "srt": to_srt(cues),
+        "corrected_text": "\n".join(" ".join(line) for line in out_lines),
+        "corrections": corrections,
+        "asr_word_count": len(asr_words),
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
